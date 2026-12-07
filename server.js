@@ -5,14 +5,12 @@ const admin = require('firebase-admin');
 
 const PORT = process.env.PORT || 8080;
 
-// Initialize Firebase Admin for FCM Push Notifications
 if (process.env.FIREBASE_SERVICE_ACCOUNT) {
   admin.initializeApp({
     credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT))
   });
 }
 
-// Initialize MongoDB
 let usersCol, queueCol;
 async function initDB() {
   if (!process.env.MONGODB_URI) {
@@ -50,7 +48,10 @@ async function sendPushNotification(fcmToken, title, body, dataPayload) {
 const server = http.createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    return res.end();
+  }
 
   let body = '';
   req.on('data', chunk => (body += chunk));
@@ -58,7 +59,6 @@ const server = http.createServer((req, res) => {
     try {
       const data = body ? JSON.parse(body) : {};
 
-      // 1. Register user + save FCM push token
       if (req.method === 'POST' && req.url === '/register') {
         const phone = normalizePhone(data.phone);
         if (phone.length === 10 && data.name && usersCol) {
@@ -72,7 +72,6 @@ const server = http.createServer((req, res) => {
         }
       }
 
-      // 2. Update FCM token on app launch
       if (req.method === 'POST' && req.url === '/update-token') {
         const phone = normalizePhone(data.phone);
         if (phone && data.fcmToken && usersCol) {
@@ -82,7 +81,6 @@ const server = http.createServer((req, res) => {
         return res.end(JSON.stringify({ ok: true }));
       }
 
-      // 3. Sync phonebook contacts against MongoDB users
       if (req.method === 'POST' && req.url === '/sync-contacts') {
         const myClean = normalizePhone(data.myPhone);
         const cleanList = [...new Set((data.contacts || []).map(normalizePhone))]
@@ -99,7 +97,6 @@ const server = http.createServer((req, res) => {
   });
 });
 
-// 4. WebSocket Real-Time Delivery + Offline Queue + FCM Wakeup
 const wss = new WebSocket.Server({ server });
 
 wss.on('connection', async (ws, req) => {
@@ -108,7 +105,6 @@ wss.on('connection', async (ws, req) => {
 
   onlineSockets.set(userPhone, ws);
 
-  // Flush any queued offline messages immediately upon reconnect
   if (queueCol) {
     const pending = await queueCol.find({ to: userPhone }).sort({ createdAt: 1 }).toArray();
     for (const item of pending) {
@@ -130,18 +126,16 @@ wss.on('connection', async (ws, req) => {
       if (targetSocket && targetSocket.readyState === WebSocket.OPEN) {
         targetSocket.send(JSON.stringify(data));
       } else {
-        // Queue chat/media messages if recipient is offline
         if (queueCol && (data.type === 'chat' || data.type === 'media')) {
           await queueCol.insertOne({ to: targetPhone, payload: data, createdAt: new Date() });
         }
-        // Send FCM Push Notification to wake up recipient's phone
         if (usersCol) {
           const recipient = await usersCol.findOne({ phone: targetPhone });
           const sender = await usersCol.findOne({ phone: userPhone });
           const senderName = sender?.name || userPhone;
           const preview = data.type === 'offer'
             ? (data.isVideo ? 'Incoming Video Call' : 'Incoming Voice Call')
-            : (data.type === 'media' ? '📷 Sent an image' : (data.text || 'New message'));
+            : (data.type === 'media' ? 'Sent an image' : (data.text || 'New message'));
 
           await sendPushNotification(recipient?.fcmToken, senderName, preview, {
             from: userPhone,
